@@ -1,0 +1,88 @@
+# LOWLIGHT ENHANCEMENT AND DENOISING SYSTEM
+# Reproducible experiment and inference configuration
+
+project:
+  name: "LOWLIGHT ENHANCEMENT AND DENOISING SYSTEM"
+  seed: 42
+
+paths:
+  data_dir: "data/LOLdataset"
+  splits_file: "data/lol_splits.json"
+  checkpoints_dir: "checkpoints"
+  best_model_path: "checkpoints/dncnn_best.pth"
+  last_model_path: "checkpoints/dncnn_last.pth"
+  outputs_dir: "outputs"
+  enhanced_dir: "outputs/enhanced"
+  comparisons_dir: "outputs/comparisons"
+  graphs_dir: "outputs/graphs"
+  evaluation_dir: "outputs/evaluation"
+
+dataset:
+  name: "LOL"
+  reference_url: "https://daooshee.github.io/BMVC2018website/"
+  # Official Google Drive ID for LOLdataset.zip (BMVC 2018)
+  gdrive_id: "157bjO1_cFuSd0HWDUuAmcHRJDVyWpDBB"
+  # Fallback HuggingFace / mirror archive URL if primary download is unavailable
+  mirror_urls:
+    - "https://huggingface.co/datasets/geekyrakshit/LoL-Dataset/resolve/main/lol_dataset.zip"
+  split_ratios:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+
+preprocessing:
+  resize: null          # Optional [height, width], e.g., [400, 600] or null to keep native resolution
+  patch_size: 40        # Random crop patch size for DnCNN training
+  patches_per_image: 16 # Number of patches sampled per training image per epoch
+  augment:
+    horizontal_flip: true
+    vertical_flip: true
+    rotate_90_180_270: true
+
+simulation:
+  # Controlled synthetic low-light + noise simulation for DnCNN training & E1-E5 evaluation
+  # Clean image -> low-light darkening -> additive Gaussian noise -> Gamma Correction -> DnCNN input
+  lowlight_mode: "inverse_gamma"  # "inverse_gamma" or "linear_scale"
+  lowlight_scale_range: [1.00, 1.00]
+  train_gammas: [0.4, 0.5, 0.6, 0.7]
+  sigma_levels: [5.0, 10.0, 15.0, 25.0, 35.0] # Gaussian noise std on [0, 255] scale
+  val_gamma: 0.5
+  val_sigma: 25.0
+  test_gamma: 0.5
+  test_sigma: 25.0
+
+gamma_correction:
+  test_values: [0.4, 0.5, 0.6, 0.7, 1.0]
+  default_gamma: 0.5
+
+model:
+  name: "DnCNN"
+  depth: 17
+  in_channels: 3
+  out_channels: 3
+  num_filters: 64
+  kernel_size: 3
+  padding: 1
+  use_batchnorm: true
+
+training:
+  epochs: 50
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0
+  num_workers: 2
+  scheduler:
+    type: "ReduceLROnPlateau"
+    factor: 0.5
+    patience: 5
+    min_lr: 1.0e-6
+  early_stopping:
+    enabled: true
+    patience: 12
+    min_delta: 1.0e-6
+  grad_clip_norm: 1.0
+
+evaluation:
+  # Crop region (x_frac, y_frac, w_frac, h_frac) for zoomed comparison plots
+  zoom_box: [0.35, 0.35, 0.25, 0.25]
+  max_visual_samples: 8
