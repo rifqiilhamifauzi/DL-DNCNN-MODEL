@@ -19,8 +19,10 @@ from src.dataset import (
 from src.denoising import LowLightEnhancerDenoiser, save_side_by_side_comparison
 from src.dncnn import DnCNN, load_checkpoint, save_checkpoint
 from src.gamma_correction import gamma_correction, run_gamma_experiment, validate_gamma
-from src.metrics import calculate_psnr, calculate_ssim, evaluate_scenarios
+from src.metrics import calculate_psnr, calculate_ssim, evaluate_normal_light_denoising, evaluate_scenarios
 from src.preprocessing import (
+    add_jpeg_compression_artifact,
+    add_realistic_sensor_noise,
     load_config,
     paired_geometric_augment,
     paired_random_crop,
@@ -288,3 +290,53 @@ def test_streamlit_app_compiles_and_renders() -> None:
         assert not at.exception, f"{rel_path} raised exceptions: {at.exception}"
         assert len(at.radio) >= 1
         assert len(at.slider) >= 1
+
+
+def test_multidomain_normal_light_training_and_eval(tmp_path: Path) -> None:
+    data_dir = _create_synthetic_lol_dir(tmp_path / "LOL", n_pairs=14, size=(48, 48))
+    pairs = discover_lol_pairs(data_dir, verify_images=True)
+    splits = split_paired_dataset(pairs, seed=42)
+
+    rng = np.random.default_rng(11)
+    clean = np.full((40, 40, 3), 0.75, dtype=np.float32)
+    real_noisy = add_realistic_sensor_noise(
+        clean, sigma=15.0, shot_scale=0.02, correlated_noise_weight=0.4, rng=rng
+    )
+    jpeg_img = add_jpeg_compression_artifact(real_noisy, quality=75)
+    assert real_noisy.shape == jpeg_img.shape == (40, 40, 3)
+    assert float(jpeg_img.min()) >= 0.0 and float(jpeg_img.max()) <= 1.0
+
+    # normal_light_prob=1.0 guarantees gamma=1.0 normal-light samples
+    normal_ds = SyntheticLowLightDenoisingDataset(
+        splits["train"],
+        split="train",
+        patch_size=40,
+        patches_per_image=2,
+        normal_light_prob=1.0,
+        bright_exposure_range=(0.9, 1.2),
+        realistic_noise_cfg={
+            "enabled": True,
+            "poisson_prob": 1.0,
+            "correlated_noise_prob": 1.0,
+            "jpeg_prob": 1.0,
+        },
+    )
+    sample = normal_ds[0]
+    assert np.isclose(float(sample["gamma"].item()), 1.0)
+    assert sample["input"].shape == sample["target"].shape == (3, 40, 40)
+
+    cfg = load_config()
+    cfg["paths"]["evaluation_dir"] = str(tmp_path / "outputs" / "evaluation")
+    from src.dataset import create_dataloaders
+    from src.training import build_loss_from_config
+
+    train_loader, val_loader, _ = create_dataloaders(cfg, splits, pin_memory=False)
+    val_gammas = [float(b["gamma"].item()) for b in val_loader]
+    assert 0.5 in val_gammas and 1.0 in val_gammas
+    loss_fn = build_loss_from_config(cfg["training"])
+    batch = next(iter(train_loader))
+    assert float(loss_fn(batch["input"], batch["target"]).item()) >= 0.0
+
+    res = evaluate_normal_light_denoising(DnCNN(), splits["test"], cfg, device=torch.device("cpu"), base_dir=tmp_path)
+    assert res["csv_path"].exists()
+    assert set(res["summary_df"]["condition"]) == {"Normal-Light Noisy Input", "Normal-Light DnCNN Only"}

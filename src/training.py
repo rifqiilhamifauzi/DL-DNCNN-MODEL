@@ -28,6 +28,29 @@ from src.dncnn import DnCNN, build_dncnn_from_config, load_checkpoint, save_chec
 from src.preprocessing import load_config, resolve_path
 
 
+class CombinedDenoisingLoss(nn.Module):
+    """Combined MSE + L1 loss to balance PSNR fidelity and sharp, artifact-free edges."""
+
+    def __init__(self, l1_weight: float = 0.05) -> None:
+        super().__init__()
+        self.l1_weight = float(l1_weight)
+        self.mse = nn.MSELoss()
+        self.l1 = nn.L1Loss()
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        return self.mse(pred, target) + self.l1_weight * self.l1(pred, target)
+
+
+def build_loss_from_config(train_cfg: Dict[str, Any]) -> nn.Module:
+    """Build training/validation loss module from training configuration."""
+    loss_type = str(train_cfg.get("loss_type", "mse")).lower()
+    if loss_type == "mse":
+        return nn.MSELoss()
+    if loss_type == "mse_l1":
+        return CombinedDenoisingLoss(l1_weight=float(train_cfg.get("l1_weight", 0.05)))
+    raise ValueError(f"Unsupported loss_type: {loss_type!r}")
+
+
 def get_device(prefer_cuda: bool = True) -> torch.device:
     """Return CUDA device if available and preferred, otherwise CPU fallback."""
     if prefer_cuda and torch.cuda.is_available():
@@ -228,7 +251,7 @@ def train_dncnn(
     eval_dir = resolve_path(paths_cfg.get("evaluation_dir", "outputs/evaluation"), base_dir)
 
     model = build_dncnn_from_config(config).to(device)
-    criterion = nn.MSELoss()
+    criterion = build_loss_from_config(train_cfg)
 
     lr = float(train_cfg.get("learning_rate", 0.001))
     weight_decay = float(train_cfg.get("weight_decay", 0.0))

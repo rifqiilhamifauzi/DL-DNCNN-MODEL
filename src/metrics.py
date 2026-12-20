@@ -18,6 +18,8 @@ from src.denoising import save_side_by_side_comparison
 from src.dncnn import DnCNN
 from src.gamma_correction import gamma_correction
 from src.preprocessing import (
+    add_realistic_sensor_noise,
+    add_jpeg_compression_artifact,
     load_rgb_image,
     normalize_image,
     numpy_to_tensor,
@@ -423,3 +425,77 @@ def evaluate_lol_paired(
             "even when visual brightness and noise suppression improve."
         ),
     }
+
+
+def evaluate_normal_light_denoising(
+    model: DnCNN,
+    test_pairs: Sequence[ImagePair],
+    config: Dict[str, Any],
+    device: Optional[torch.device] = None,
+    base_dir: Optional[Union[str, Path]] = None,
+    sigma: float = 15.0,
+    shot_scale: float = 0.015,
+    jpeg_quality: Optional[int] = 80,
+) -> Dict[str, Any]:
+    """Evaluate Denoising Only mode on normal-light images with realistic sensor + JPEG noise."""
+    if not test_pairs:
+        raise ValueError("test_pairs cannot be empty.")
+
+    target_device = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(target_device)
+    model.eval()
+
+    paths_cfg = config.get("paths", {})
+    prep_cfg = config.get("preprocessing", {})
+    eval_dir = resolve_path(paths_cfg.get("evaluation_dir", "outputs/evaluation"), base_dir)
+    eval_dir.mkdir(parents=True, exist_ok=True)
+
+    resize_raw = prep_cfg.get("resize")
+    resize = (int(resize_raw[0]), int(resize_raw[1])) if resize_raw else None
+    seed = int(config.get("project", {}).get("seed", 42)) + 3000
+
+    rows: List[Dict[str, Any]] = []
+    for idx, pair in enumerate(test_pairs):
+        clean = normalize_image(load_rgb_image(pair.high_path, resize=resize))
+        rng = np.random.default_rng(seed + idx)
+        noisy = add_realistic_sensor_noise(
+            clean,
+            sigma=sigma,
+            shot_scale=shot_scale,
+            correlated_noise_weight=0.35,
+            rng=rng,
+        )
+        if jpeg_quality is not None:
+            noisy = add_jpeg_compression_artifact(noisy, quality=jpeg_quality)
+
+        denoised = _infer_numpy(model, noisy, target_device)
+        rows.append(
+            {
+                "pair_id": pair.pair_id,
+                "psnr_noisy": calculate_psnr(clean, noisy, data_range=1.0),
+                "ssim_noisy": calculate_ssim(clean, noisy, data_range=1.0),
+                "psnr_denoised": calculate_psnr(clean, denoised, data_range=1.0),
+                "ssim_denoised": calculate_ssim(clean, denoised, data_range=1.0),
+            }
+        )
+
+    df = pd.DataFrame(rows)
+    summary_df = pd.DataFrame(
+        [
+            {
+                "condition": "Normal-Light Noisy Input",
+                "mean_psnr": float(df["psnr_noisy"].mean()),
+                "mean_ssim": float(df["ssim_noisy"].mean()),
+                "n_images": len(df),
+            },
+            {
+                "condition": "Normal-Light DnCNN Only",
+                "mean_psnr": float(df["psnr_denoised"].mean()),
+                "mean_ssim": float(df["ssim_denoised"].mean()),
+                "n_images": len(df),
+            },
+        ]
+    )
+    csv_path = eval_dir / "normal_light_denoising_summary.csv"
+    summary_df.to_csv(csv_path, index=False)
+    return {"df": df, "summary_df": summary_df, "csv_path": csv_path}

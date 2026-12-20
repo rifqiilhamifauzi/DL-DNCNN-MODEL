@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any, Optional, Tuple, Union
 
@@ -208,6 +209,58 @@ def add_gaussian_noise(
     return noisy
 
 
+def add_realistic_sensor_noise(
+    image: np.ndarray,
+    sigma: float = 25.0,
+    shot_scale: float = 0.0,
+    correlated_noise_weight: float = 0.0,
+    rng: Optional[np.random.Generator] = None,
+) -> np.ndarray:
+    """Add mixed readout Gaussian, signal-dependent shot, and spatially correlated noise."""
+    if sigma < 0.0:
+        raise ValueError(f"sigma must be non-negative, got {sigma}")
+    if shot_scale < 0.0:
+        raise ValueError(f"shot_scale must be non-negative, got {shot_scale}")
+
+    img_f = normalize_image(image)
+    if sigma == 0.0 and shot_scale == 0.0:
+        return img_f
+
+    generator = rng if rng is not None else np.random.default_rng()
+    read_std = float(sigma) / 255.0
+    shot_std = float(shot_scale) * np.sqrt(np.clip(img_f, 0.0, 1.0))
+    total_std = np.sqrt(read_std ** 2 + shot_std ** 2).astype(np.float32)
+
+    raw_noise = generator.normal(loc=0.0, scale=1.0, size=img_f.shape).astype(np.float32)
+    if correlated_noise_weight > 0.0:
+        w = float(np.clip(correlated_noise_weight, 0.0, 1.0))
+        blurred = cv2.GaussianBlur(raw_noise, (3, 3), sigmaX=0.8)
+        # Re-normalize blurred noise variance so amplitude stays consistent
+        b_std = float(np.std(blurred))
+        if b_std > 1e-6:
+            blurred = blurred / b_std
+        raw_noise = (1.0 - w) * raw_noise + w * blurred
+
+    noisy = np.clip(img_f + raw_noise * total_std, 0.0, 1.0).astype(np.float32)
+    return noisy
+
+
+def add_jpeg_compression_artifact(
+    image: np.ndarray,
+    quality: int = 75,
+) -> np.ndarray:
+    """Apply in-memory JPEG compression round-trip to simulate real photo compression artifacts."""
+    q = int(np.clip(quality, 10, 100))
+    uint8_rgb = denormalize_image(image)
+    pil_img = Image.fromarray(uint8_rgb)
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=q)
+    buf.seek(0)
+    with Image.open(buf) as decoded:
+        decoded_rgb = np.asarray(decoded.convert("RGB"), dtype=np.uint8)
+    return normalize_image(decoded_rgb)
+
+
 def simulate_lowlight_and_noise(
     clean_image: np.ndarray,
     gamma_sim: float = 0.5,
@@ -215,6 +268,10 @@ def simulate_lowlight_and_noise(
     lowlight_scale: float = 1.0,
     mode: str = "inverse_gamma",
     rng: Optional[np.random.Generator] = None,
+    noise_mode: str = "gaussian",
+    shot_scale: float = 0.0,
+    correlated_noise_weight: float = 0.0,
+    jpeg_quality: Optional[int] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Generate a controlled synthetic (noisy_lowlight, clean) pair from a normal-light image."""
     clean_f = normalize_image(clean_image)
@@ -224,7 +281,22 @@ def simulate_lowlight_and_noise(
         lowlight_scale=lowlight_scale,
         mode=mode,
     )
-    noisy_dark = add_gaussian_noise(dark, sigma=sigma, rng=rng)
+    if noise_mode == "gaussian":
+        noisy_dark = add_gaussian_noise(dark, sigma=sigma, rng=rng)
+    elif noise_mode == "realistic":
+        noisy_dark = add_realistic_sensor_noise(
+            dark,
+            sigma=sigma,
+            shot_scale=shot_scale,
+            correlated_noise_weight=correlated_noise_weight,
+            rng=rng,
+        )
+    else:
+        raise ValueError(f"Unsupported noise_mode: {noise_mode!r}")
+
+    if jpeg_quality is not None:
+        noisy_dark = add_jpeg_compression_artifact(noisy_dark, quality=jpeg_quality)
+
     return noisy_dark, clean_f
 
 

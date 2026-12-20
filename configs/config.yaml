@@ -33,20 +33,30 @@ dataset:
 preprocessing:
   resize: null          # Optional [height, width], e.g., [400, 600] or null to keep native resolution
   patch_size: 40        # Random crop patch size for DnCNN training
-  patches_per_image: 16 # Number of patches sampled per training image per epoch
+  patches_per_image: 24 # Number of patches sampled per training image per epoch
   augment:
     horizontal_flip: true
     vertical_flip: true
     rotate_90_180_270: true
 
 simulation:
-  # Controlled synthetic low-light + noise simulation for DnCNN training & E1-E5 evaluation
-  # Clean image -> low-light darkening -> additive Gaussian noise -> Gamma Correction -> DnCNN input
+  # Multi-domain training: low-light (gamma < 1.0) + normal-light Denoising Only (gamma = 1.0)
   lowlight_mode: "inverse_gamma"  # "inverse_gamma" or "linear_scale"
   lowlight_scale_range: [1.00, 1.00]
   train_gammas: [0.4, 0.5, 0.6, 0.7]
-  sigma_levels: [5.0, 10.0, 15.0, 25.0, 35.0] # Gaussian noise std on [0, 255] scale
-  val_gamma: 0.5
+  normal_light_prob: 0.35         # Fraction of training patches using gamma=1.0 (normal-light denoising)
+  bright_exposure_range: [0.80, 1.35] # Exposure jitter on normal-light patches to cover bright highlights
+  sigma_levels: [0.0, 5.0, 10.0, 15.0, 25.0, 35.0] # Includes 0.0 for clean-region identity preservation
+  realistic_noise:
+    enabled: true
+    poisson_prob: 0.45
+    shot_scale_range: [0.005, 0.025]
+    correlated_noise_prob: 0.35
+    correlated_noise_weight_range: [0.25, 0.60]
+    jpeg_prob: 0.35
+    jpeg_quality_range: [60, 95]
+  val_gamma: null                 # null cycles val_gammas deterministically across val pairs
+  val_gammas: [0.5, 1.0]
   val_sigma: 25.0
   test_gamma: 0.5
   test_sigma: 25.0
@@ -66,10 +76,12 @@ model:
   use_batchnorm: true
 
 training:
-  epochs: 50
+  epochs: 60
   batch_size: 32
   learning_rate: 0.001
   weight_decay: 0.0
+  loss_type: "mse_l1"
+  l1_weight: 0.05
   num_workers: 2
   scheduler:
     type: "ReduceLROnPlateau"
@@ -78,7 +90,7 @@ training:
     min_lr: 1.0e-6
   early_stopping:
     enabled: true
-    patience: 12
+    patience: 15
     min_delta: 1.0e-6
   grad_clip_norm: 1.0
 

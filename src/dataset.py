@@ -304,6 +304,9 @@ class SyntheticLowLightDenoisingDataset(Dataset):
         seed: int = 42,
         fixed_gamma: Optional[float] = None,
         fixed_sigma: Optional[float] = None,
+        normal_light_prob: float = 0.0,
+        bright_exposure_range: Tuple[float, float] = (1.0, 1.0),
+        realistic_noise_cfg: Optional[Dict[str, Any]] = None,
     ) -> None:
         if split not in {"train", "val", "test"}:
             raise ValueError(f"split must be 'train', 'val', or 'test', got {split!r}")
@@ -325,6 +328,9 @@ class SyntheticLowLightDenoisingDataset(Dataset):
         self.seed = int(seed)
         self.fixed_gamma = float(fixed_gamma) if fixed_gamma is not None else None
         self.fixed_sigma = float(fixed_sigma) if fixed_sigma is not None else None
+        self.normal_light_prob = float(np.clip(normal_light_prob, 0.0, 1.0))
+        self.bright_exposure_range = (float(bright_exposure_range[0]), float(bright_exposure_range[1]))
+        self.realistic_noise_cfg = dict(realistic_noise_cfg) if realistic_noise_cfg else {}
 
         # Pre-cache clean normalized images in memory when dataset size is moderate (LOL has <= 500 images)
         self._cache: Dict[int, np.ndarray] = {}
@@ -354,9 +360,37 @@ class SyntheticLowLightDenoisingDataset(Dataset):
                 vertical_flip=self.vertical_flip,
                 rotate=self.rotate_90_180_270,
             )
-            gamma_val = self.fixed_gamma if self.fixed_gamma is not None else float(rng.choice(self.gammas))
+
+            is_normal_light = self.fixed_gamma is None and float(rng.random()) < self.normal_light_prob
+            if is_normal_light:
+                gamma_val = 1.0
+                low_scale = 1.0
+                b_min, b_max = self.bright_exposure_range
+                if b_max > b_min or abs(b_min - 1.0) > 1e-6:
+                    exp_gain = float(rng.uniform(b_min, b_max))
+                    clean_patch = np.clip(clean_patch * exp_gain, 0.0, 1.0).astype(np.float32)
+            else:
+                gamma_val = self.fixed_gamma if self.fixed_gamma is not None else float(rng.choice(self.gammas))
+                low_scale = float(rng.uniform(self.lowlight_scale_range[0], self.lowlight_scale_range[1]))
+
             sigma_val = self.fixed_sigma if self.fixed_sigma is not None else float(rng.choice(self.sigma_levels))
-            low_scale = float(rng.uniform(self.lowlight_scale_range[0], self.lowlight_scale_range[1]))
+
+            noise_mode = "gaussian"
+            shot_scale = 0.0
+            corr_weight = 0.0
+            jpeg_quality: Optional[int] = None
+            if self.realistic_noise_cfg.get("enabled", False):
+                if float(rng.random()) < float(self.realistic_noise_cfg.get("poisson_prob", 0.0)):
+                    noise_mode = "realistic"
+                    s_min, s_max = self.realistic_noise_cfg.get("shot_scale_range", [0.005, 0.025])
+                    shot_scale = float(rng.uniform(float(s_min), float(s_max)))
+                if float(rng.random()) < float(self.realistic_noise_cfg.get("correlated_noise_prob", 0.0)):
+                    noise_mode = "realistic"
+                    w_min, w_max = self.realistic_noise_cfg.get("correlated_noise_weight_range", [0.25, 0.65])
+                    corr_weight = float(rng.uniform(float(w_min), float(w_max)))
+                if float(rng.random()) < float(self.realistic_noise_cfg.get("jpeg_prob", 0.0)):
+                    q_min, q_max = self.realistic_noise_cfg.get("jpeg_quality_range", [60, 95])
+                    jpeg_quality = int(rng.integers(int(q_min), int(q_max) + 1))
         else:
             # Deterministic evaluation/validation with NO random crop or augmentation
             rng = np.random.default_rng(self.seed + pair_idx)
@@ -372,6 +406,10 @@ class SyntheticLowLightDenoisingDataset(Dataset):
                 else float(self.sigma_levels[pair_idx % len(self.sigma_levels)])
             )
             low_scale = 1.0
+            noise_mode = "gaussian"
+            shot_scale = 0.0
+            corr_weight = 0.0
+            jpeg_quality = None
 
         noisy_low, clean_target = simulate_lowlight_and_noise(
             clean_patch,
@@ -380,6 +418,10 @@ class SyntheticLowLightDenoisingDataset(Dataset):
             lowlight_scale=low_scale,
             mode=self.lowlight_mode,
             rng=rng,
+            noise_mode=noise_mode,
+            shot_scale=shot_scale,
+            correlated_noise_weight=corr_weight,
+            jpeg_quality=jpeg_quality,
         )
         gamma_noisy = gamma_correction(noisy_low, gamma=gamma_val, input_range="0-1")
 
@@ -451,14 +493,18 @@ def create_dataloaders(
         vertical_flip=bool(aug_cfg.get("vertical_flip", True)),
         rotate_90_180_270=bool(aug_cfg.get("rotate_90_180_270", True)),
         seed=seed,
+        normal_light_prob=float(sim_cfg.get("normal_light_prob", 0.0)),
+        bright_exposure_range=tuple(sim_cfg.get("bright_exposure_range", [1.0, 1.0])),
+        realistic_noise_cfg=sim_cfg.get("realistic_noise", {}),
     )
 
+    val_gammas = sim_cfg.get("val_gammas", sim_cfg.get("train_gammas", [0.4, 0.5, 0.6, 0.7]))
     val_dataset = SyntheticLowLightDenoisingDataset(
         pairs=splits["val"],
         split="val",
         resize=resize,
         lowlight_mode=str(sim_cfg.get("lowlight_mode", "inverse_gamma")),
-        gammas=sim_cfg.get("train_gammas", [0.4, 0.5, 0.6, 0.7]),
+        gammas=val_gammas,
         sigma_levels=sim_cfg.get("sigma_levels", [10.0, 15.0, 25.0, 35.0, 50.0]),
         seed=seed + 1000,
         fixed_gamma=sim_cfg.get("val_gamma", 0.5),
