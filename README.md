@@ -51,8 +51,7 @@ DnCNN-LowLight2/
 │   └── graphs/
 │       ├── training_loss.png               # Kurva Training Loss (MSE)
 │       ├── validation_loss.png             # Kurva Validation Loss (MSE)
-│       ├── loss_comparison.png             # Perbandingan Training vs Validation Loss
-│       └── dncnn_training_validation_loss.png
+│       └── loss_comparison.png             # Perbandingan Training vs Validation Loss
 ├── src/
 │   ├── __init__.py
 │   ├── dataset.py                          # Download LOL, split 70/15/15, PyTorch Dataset

@@ -22,7 +22,6 @@ from src.gamma_correction import gamma_correction, run_gamma_experiment, validat
 from src.metrics import calculate_psnr, calculate_ssim, evaluate_scenarios
 from src.preprocessing import (
     load_config,
-    normalize_image,
     paired_geometric_augment,
     paired_random_crop,
     simulate_lowlight_and_noise,
